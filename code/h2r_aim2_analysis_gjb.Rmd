@@ -1,0 +1,1069 @@
+---
+title: "Hard to Reach Aim 2"
+author: "Griffin Bell"
+date: "2024-10-29"
+output: 
+  html_document:
+    toc: true
+    toc_depth: 2
+    toc_float: true
+    
+---
+
+# Goals
+To characterize ongoing sources of incident HIV infection through partner tracing, viral phylogenetics, and sexual network analyses. We will trace and survey reported partners of all (both hard-to-reach persons found in Aim 1 and traditional cohort participants) newly identified HIV incident cases to characterize ongoing sources of transmission. For comparison, we will trace partners of HIV-negative persons matched to HIV incident cases on demographics and community type. Phylogenetics will be used to confirm transmission pairs and to reconstruct transmission networks jointly informed by epidemiological and sexual network data. These data will characterize hard-to-reach HIV transmitters and the sexual networks of incident cases, defining discrete groups of high-risk persons to whom interventions may be targeted. Hypothesis: The sexual networks of incident HIV cases will include higher numbers of high-risk transmitters and individuals from hard-to-reach populations, forming core groups which can be targeted for CHP interventions.
+
+
+# Libraries
+
+```{r, echo=T, warning=F, message=F}
+# Libraries
+
+library(here)
+library(tidyverse)
+library(magrittr)
+library(readxl)
+library(ggthemes)
+library(forcats)
+library(arsenal)
+library(Hmisc)
+library(survival)
+library(ggdist)
+library(gridExtra)
+library(extrafont)
+library(rje)
+library(igraph)
+library(magick)
+library(rms)
+```
+
+# Read in Data
+
+```{r,echo=T}
+#set wd
+here::i_am("code/h2r_aim2_analysis_gjb.Rmd")
+
+# Import Data
+
+complete<-readRDS(here("data/aim_2","aim2_complete.RDS"))
+indexes<-readRDS(here("data/aim_2","indexes.RDS"))
+partners<-readRDS(here("data/aim_2","partners.RDS"))
+venues<-readRDS(here("data/aim_2","venues.RDS"))
+
+caselog <- read_excel(here("data","Incidentcaselog_28_10_2024.xlsx")) %>%
+  rename(study_id = study_id1)
+```
+
+# Manipulate Data
+
+```{r,echo=T, warning=F,message=F}
+#Fix religion data, implement corrections from data team
+
+indexes<-
+rbind(
+caselog %>% dplyr::select(study_id,religion1),
+caselog %>% dplyr::select(control_id,religion_ctrl) %>% rename(study_id=control_id,religion1=religion_ctrl)
+) %>%
+  left_join(indexes,.) %>%
+  mutate(num_fsw_reported=if_else(sex=="F",0,num_fsw_reported)) # fix F id that reported FSW
+
+partners<-partners%>%
+  mutate(sexworker=if_else(sex=="M",2,sexworker)) # fix F id that reported FSW
+```
+
+
+```{r, echo=T, warning=F,message=F}
+#reshape partner block data
+
+partner_block<-
+complete %>%
+  pivot_longer(cols=c(rltn1,rltn2,rltn3,rltn4)) %>%
+  dplyr::select(study_id,sex, value) %>%
+  rename(rltn=value) %>%
+  group_by(study_id) %>%
+  mutate(partner_id = paste(study_id,row_number(),sep="_")) %>%
+  ungroup()%>%
+  dplyr::select(study_id,sex, partner_id,rltn) %>%
+  
+  left_join(.,
+            
+  complete %>%
+  pivot_longer(cols=c(rltnage1,rltnage2,rltnage3,rltnage4)) %>%
+  dplyr::select(study_id, value) %>%
+  rename(rltnage=value) %>%
+  group_by(study_id) %>%
+  mutate(partner_id = paste(study_id,row_number(),sep="_")) %>%
+  ungroup()%>%
+  dplyr::select(partner_id,rltnage)         
+    
+            ) %>%
+  left_join(.,
+            
+  complete %>%
+  pivot_longer(cols=c(rltnyrs1,rltnyrs2,rltnyrs3,rltnyrs4)) %>%
+  dplyr::select(study_id, value) %>%
+  rename(rltnyrs=value) %>%
+  group_by(study_id) %>%
+  mutate(partner_id = paste(study_id,row_number(),sep="_")) %>%
+  ungroup()%>%
+  dplyr::select(partner_id,rltnyrs)                 
+            
+            ) %>%
+  left_join(.,
+            
+  complete %>%
+  pivot_longer(cols=c(cndever1,cndever2,cndever3,cndever4)) %>%
+  dplyr::select(study_id, value) %>%
+  rename(cndever=value) %>%
+  group_by(study_id) %>%
+  mutate(partner_id = paste(study_id,row_number(),sep="_")) %>%
+  ungroup()%>%
+  dplyr::select(partner_id,cndever)            
+            
+            ) %>%
+  left_join(.,
+            
+  complete %>%
+  pivot_longer(cols=c(rnyrcon1,rnyrcon2,rnyrcon3,rnyrcon4)) %>%
+  dplyr::select(study_id, value) %>%
+  rename(rnyrcon=value) %>%
+  group_by(study_id) %>%
+  mutate(partner_id = paste(study_id,row_number(),sep="_"))%>%
+  ungroup()%>%
+  dplyr::select(partner_id,rnyrcon)               
+            
+            ) %>%
+  left_join(.,
+            
+  complete %>%
+  pivot_longer(cols=c(sexgiftp1,sexgiftp2,sexgiftp3,sexgiftp4)) %>%
+  dplyr::select(study_id, value) %>%
+  rename(sexgiftp=value) %>%
+  group_by(study_id) %>%
+  mutate(partner_id = paste(study_id,row_number(),sep="_"))%>%
+  ungroup()%>%
+  dplyr::select(partner_id,sexgiftp)          
+            
+            ) %>%
+  left_join(.,
+            
+  complete %>%
+  pivot_longer(cols=c(sexfinanc1,sexfinanc2,sexfinanc3,sexfinanc4)) %>%
+  dplyr::select(study_id, value) %>%
+  rename(sexfinanc=value) %>%
+  group_by(study_id) %>%
+  mutate(partner_id = paste(study_id,row_number(),sep="_")) %>%
+  ungroup()%>%
+  dplyr::select(partner_id,sexfinanc)   
+            
+            ) %>%
+  left_join(.,
+            
+  complete %>%
+  pivot_longer(cols=c(sexgiven1,sexgiven2,sexgiven3,sexgiven4)) %>%
+  dplyr::select(study_id, value) %>%
+  rename(sexgiven=value) %>%
+  group_by(study_id) %>%
+  mutate(partner_id = paste(study_id,row_number(),sep="_")) %>%
+  ungroup()%>%
+  dplyr::select(partner_id,sexgiven)               
+            
+            ) %>% filter(rltn != 98, !is.na(rltn))%>%
+  mutate(rltnage = na_if(rltnage,8),
+         rltnyrs = na_if(rltnyrs,97),
+         cndever = na_if(cndever,8),
+         rnyrcon = na_if(rnyrcon,8),
+         sexgiftp = na_if(sexgiftp,8),
+         sexfinanc = na_if(sexfinanc,8),
+         sexgiven = na_if(sexgiven,8),
+         ) %>%
+  mutate(sexgiftp_fixed = case_when(sexgiftp<4|sexfinanc==1 | sexgiven==1 ~ 1,
+                                    sexgiftp==4 ~ 0))
+```
+
+
+```{r,echo=T, warning=F,message=F}
+# Create and edit original variables
+
+#Note: Communities 38, 770, 771, 774 are fishing
+ind<-indexes  %>% 
+  mutate(enrolled_label = factor(enrolled,
+                                 levels = c(1,2,3,4,6),
+                                 labels = c("Enrolled", "Not enrolled - unknown reason", "Refused", "Untraceable", "Dead")))%>%
+  mutate(enrolled_label=replace_na(enrolled_label,"Not enrolled - unknown reason")) %>%
+  mutate(sexworker=if_else(sexworker==1,"Sexworkers","Non-sexworkers")) %>%
+  mutate(sex_arm=case_when(
+    sex=="F" & arm=="case"~"Female case",
+    sex=="F" & arm=="control"~"Female control",
+    sex=="M" & arm=="case"~"Male case",
+    sex=="M" & arm=="control"~"Male control"
+  ))  %>%
+  mutate(enrolled_label = fct_rev(factor(enrolled_label, levels=c("Enrolled","Untraceable","Refused","Dead","Not enrolled - unknown reason"))),
+         sex_arm = factor(sex_arm,levels=c("Male case","Male control","Female case","Female control"))) %>%
+  mutate(religion_cat=if_else(religion==5,"Muslim","Other")) %>%
+  mutate(age_cat = factor(case_when(
+    ageyrs < 30 ~ 1,
+    ageyrs>=30 & ageyrs<40 ~ 2,
+    ageyrs>=40 & ageyrs<50 ~ 3,
+    ageyrs>-50~ 4
+  ))) %>%
+  mutate(marital_status = case_when(
+    married == 1 ~ "married",
+    married!=1 & evermarr==1 ~ "previously married",
+    married !=1 & evermarr!=1 ~ "never married"
+  )) %>%
+  mutate(ocu_cat=case_when(
+    occup1 %in% 1:5 ~ "ag/house",
+    occup1 == 7 ~ "fish",
+    occup1 %in% c(10,11,19) ~ "trade/shop",
+    occup1 %in% c(12,18) ~ "bar, waitress",
+    occup1 %in% c(23) ~ "sex",
+    !is.na(occup1) & occup1 %nin% c(1:5,7,10,11,19,12,18,23) ~ "other"
+  )) %>%
+  mutate(edu_cat=case_when(
+    educate==2 ~ "None",
+    educyrs %in% c(1,2) ~ "primary",
+    educyrs %in% c(3,4) ~ "secondary",
+    educyrs %in% c(5, 6,7,10,11) ~ "tech/uni"
+  )) %>% mutate(partner_cat=case_when(
+    num_partners_reported==0 ~ "0",
+    num_partners_reported==1 ~ "1",
+    num_partners_reported==2 ~ "2",
+    num_partners_reported>=3 ~ "3+"
+  )) %>% mutate(community=substr(curr_id_ind,4,6)) %>%
+  mutate(comm_cat = if_else(community %in% c("38", "770", "771", "774"),"fishing","inland")) %>%
+  mutate(migrant=case_when(
+    residdys<91 | residwks <79 | residmos<=18 | residyrs <=1 ~ "migrant",
+    residmos>18 | residyrs>=2 ~ "resident"
+  )) %>%
+  mutate(
+    alc_before_sex=case_when(
+    alcrbsx==1 ~ "yes",
+    alcrbsx==2 ~ "no"
+    ),
+    alc_before_sex_partner=case_when(
+    alcpbsx==1 ~ "yes",
+    alcpbsx==2 ~ "no"
+    ),
+    apn_cat=case_when(
+    apn==1 ~ "yes",
+    apn==2 ~ "no"
+    ),
+    apn_test_cat=case_when(
+    apntest==1 ~ "yes",
+    apn==2 | apntest ==2 ~ "no",
+    apntest==3 ~ "already on ART"
+    )
+  ) %>% left_join(.,
+                  
+#age disparate
+partner_block %>%
+  mutate(
+    age_disparate_sex = case_when(
+      sex == "F" & rltnage == 1 & rltnyrs>=5 ~ 1,
+      sex == "F" & (rltnage %in% 2:3 | rltnyrs<5) ~ 0,
+      sex == "M" & rltnage == 2 & rltnyrs>=5 ~ 1,
+      sex == "M" & (rltnage %in% c(1,3) | rltnyrs<5) ~ 0,
+    ),
+      generational_sex = case_when(
+        sex == "F" & rltnage == 1 & rltnyrs>=10 ~ 1,
+        sex == "F" & (rltnage %in% 2:3 | rltnyrs<10) ~ 0,
+        sex == "M" & rltnage == 2 & rltnyrs>=10 ~ 1,
+        sex == "M" & (rltnage %in% c(1,3) | rltnyrs<10) ~ 0,
+    )
+  ) %>% 
+  group_by(study_id) %>%
+  mutate(disparate = if_else(any(age_disparate_sex==1),1,0),
+         generational = if_else(any(generational_sex==1),1,0)) %>%
+  dplyr::select(study_id,disparate,generational) %>% slice(1)
+
+                  ) %>%
+  left_join(.,
+   
+ #transactional sex
+partner_block %>% 
+  group_by(study_id) %>%
+  mutate(transactional_sex = case_when(all(sexgiftp==4) ~ 0, 
+                                       any(sexgiftp %in% 1:3) ~ 1)) %>% slice(1) %>% ungroup() %>% dplyr::select(study_id,transactional_sex)            
+            
+            
+            ) %>% 
+  left_join(.,
+            
+#condom use
+partner_block %>% 
+  mutate(
+    condom_use = case_when(
+      rltn %in% c(1,2,3) & cndever==1 & rnyrcon == 3 ~ 1, #consistent with permanent partner
+      rltn %in% c(1,2,3) & (cndever== 2 | rnyrcon %in% 1:2) ~ 1, #inconsistent with permanent partner
+      rltn %nin% c(1,2,3) & cndever==1 & rnyrcon == 3 ~ 3, #consistent with casual partner
+      rltn %nin% c(1,2,3) & (cndever== 2 | rnyrcon %in% 1:2) ~ 4 #inconsistent with casual partner
+    )
+  )%>% 
+  group_by(study_id) %>%
+  dplyr::summarise(n=n(),condom_cat=max(condom_use,na.rm=T))%>%
+  dplyr::select(study_id,condom_cat)
+  
+            )
+
+
+pt<-partners  %>% 
+  mutate(enrolled_label = factor(enrolled,
+                                 levels = c(1,2,3,4,6),
+                                 labels = c("Enrolled", "Not enrolled - unknown reason", "Refused", "Untraceable", "Dead")))%>%
+  mutate(enrolled_label=replace_na(enrolled_label,"Not enrolled - unknown reason")) %>%
+  mutate(sexworker=if_else(sexworker==1,"Sexworkers","Non-sexworkers")) %>%
+  mutate(sex_arm=case_when(
+    sex=="F" & arm=="case"~"Male case",
+    sex=="F" & arm=="control"~"Male control",
+    sex=="M" & arm=="case"~"Female case",
+    sex=="M" & arm=="control"~"Female control"
+  ))  %>%
+  mutate(enrolled_label = fct_rev(factor(enrolled_label, levels=c("Enrolled","Untraceable","Refused","Dead","Not enrolled - unknown reason"))),
+         sex_arm = factor(sex_arm,levels=c("Male case","Male control","Female case","Female control")))%>%
+  mutate(enrolled_label = fct_rev(factor(enrolled_label, levels=c("Enrolled","Untraceable","Refused","Dead","Not enrolled - unknown reason"))),
+         sex_arm = factor(sex_arm,levels=c("Male case","Male control","Female case","Female control"))) %>%
+  mutate(religion_cat=if_else(religion%in%c(2,3,4),"Christian",if_else(is.na(religion),as.character(NA),"Other"))) %>%
+  mutate(age_cat = factor(case_when(
+    ageyrs < 30 ~ 1,
+    ageyrs>=30 & ageyrs<40 ~ 2,
+    ageyrs>=40 & ageyrs<50 ~ 3,
+    ageyrs>-50~ 4
+  ))) %>%
+  mutate(marital_status = case_when(
+    married == 1 ~ "married",
+    married!=1 & evermarr==1 ~ "previously married",
+    married !=1 & evermarr!=1 ~ "never married"
+  )) %>%
+  mutate(ocu_cat=case_when(
+    occup1 %in% 1:5 ~ "ag/house",
+    occup1 == 7 ~ "fish",
+    occup1 %in% c(10,11,19) ~ "trade/shop",
+    occup1 %in% c(12,18) ~ "bar, waitress",
+    occup1 %in% c(23) ~ "sex",
+    !is.na(occup1) & occup1 %nin% c(1:5,7,10,11,19,12,18,23) ~ "other"
+  )) %>%
+  mutate(edu_cat=case_when(
+    educate==2 ~ "None",
+    educyrs %in% c(1,2) ~ "primary",
+    educyrs %in% c(3,4) ~ "secondary",
+    educyrs %in% c(5, 6,7,10,11) ~ "tech/uni"
+  ))%>%
+  mutate(community=substr(curr_id_ind,4,6)) %>%
+  mutate(comm_cat = if_else(community %in% c("38", "770", "771", "774"),"fishing","inland")) %>%
+  mutate(migrant=case_when(
+    residdys<91 | residwks <79 | residmos<=18 | residyrs <=1 ~ "migrant",
+    residmos>18 | residyrs>=2 ~ "resident"
+  )) %>%
+  mutate(
+    alc_before_sex=case_when(
+    alcrbsx==1 ~ "yes",
+    alcrbsx==2 ~ "no"
+    ),
+    alc_before_sex_partner=case_when(
+    alcpbsx==1 ~ "yes",
+    alcpbsx==2 ~ "no"
+    ),
+    apn_cat=case_when(
+    apn==1 ~ "yes",
+    apn==2 ~ "no"
+    ),
+    apn_test_cat=case_when(
+    apntest==1 ~ "yes",
+    apn==2 | apntest ==2 ~ "no",
+    apntest==3 ~ "already on ART"
+    )
+  ) %>% left_join(.,
+                  
+#age disparate
+partner_block %>%
+  mutate(
+    age_disparate_sex = case_when(
+      sex == "F" & rltnage == 1 & rltnyrs>=5 ~ 1,
+      sex == "F" & (rltnage %in% 2:3 | rltnyrs<5) ~ 0,
+      sex == "M" & rltnage == 2 & rltnyrs>=5 ~ 1,
+      sex == "M" & (rltnage %in% c(1,3) | rltnyrs<5) ~ 0,
+    ),
+      generational_sex = case_when(
+        sex == "F" & rltnage == 1 & rltnyrs>=10 ~ 1,
+        sex == "F" & (rltnage %in% 2:3 | rltnyrs<10) ~ 0,
+        sex == "M" & rltnage == 2 & rltnyrs>=10 ~ 1,
+        sex == "M" & (rltnage %in% c(1,3) | rltnyrs<10) ~ 0,
+    )
+  ) %>% 
+  group_by(study_id) %>%
+  mutate(disparate = if_else(any(age_disparate_sex==1),1,0),
+         generational = if_else(any(generational_sex==1),1,0)) %>%
+  dplyr::select(study_id,disparate,generational) %>% slice(1)
+
+                  ) %>%
+  left_join(.,
+   
+ #transactional sex
+partner_block %>% group_by(study_id) %>% mutate(transactional_sex = case_when(all(sexgiftp==4) & all(sexfinanc==2) & all(sexgiven==2) ~ 0, any(sexgiftp %in% 1:3) | any(sexfinanc==1) | any(sexgiven==1) ~ 1)) %>% slice(1) %>% ungroup() %>% dplyr::select(study_id,transactional_sex)                 
+            
+            
+            ) %>% 
+  left_join(.,
+            
+#condom use
+partner_block %>% 
+  mutate(
+    condom_use = case_when(
+      rltn %in% c(1,2,3) & cndever==1 & rnyrcon == 3 ~ 1, #consistent with permanent partner
+      rltn %in% c(1,2,3) & (cndever== 2 | rnyrcon %in% 1:2) ~ 1, #inconsistent with permanent partner
+      rltn %nin% c(1,2,3) & cndever==1 & rnyrcon == 3 ~ 3, #consistent with casual partner
+      rltn %nin% c(1,2,3) & (cndever== 2 | rnyrcon %in% 1:2) ~ 4 #inconsistent with casual partner
+    )
+  )%>% 
+  group_by(study_id) %>%
+  dplyr::summarise(n=n(),condom_cat=max(condom_use,na.rm=T))%>%
+  dplyr::select(study_id,condom_cat)
+  
+            )
+
+
+vn<-venues  %>% 
+  mutate(enrolled_label = factor(enrolled,
+                                 levels = c(1,2,3,4,6),
+                                 labels = c("Enrolled", "Not enrolled - unknown reason", "Refused", "Untraceable", "Dead")))%>%
+  mutate(enrolled_label=replace_na(enrolled_label,"Not enrolled - unknown reason")) %>%
+  mutate(sexworker=if_else(sexworker==1,"Sexworkers","Non-sexworkers")) %>%
+  mutate(sex_arm=case_when(
+    sex=="F" & arm=="case"~"Female case",
+    sex=="F" & arm=="control"~"Female control",
+    sex=="M" & arm=="case"~"Male case",
+    sex=="M" & arm=="control"~"Male control"
+  ))  %>%
+  mutate(enrolled_label = fct_rev(factor(enrolled_label, levels=c("Enrolled","Untraceable","Refused","Dead","Not enrolled - unknown reason"))),
+         sex_arm = factor(sex_arm,levels=c("Male case","Male control","Female case","Female control"))) %>%
+  mutate(religion_cat=if_else(religion%in%c(2,3,4),"Christian",if_else(is.na(religion),as.character(NA),"Other"))) %>%
+  mutate(age_cat = factor(case_when(
+    ageyrs < 30 ~ 1,
+    ageyrs>=30 & ageyrs<40 ~ 2,
+    ageyrs>=40 & ageyrs<50 ~ 3,
+    ageyrs>-50~ 4
+  ))) %>%
+  mutate(marital_status = case_when(
+    married == 1 ~ "married",
+    married!=1 & evermarr==1 ~ "previously married",
+    married !=1 & evermarr!=1 ~ "never married"
+  )) %>%
+  mutate(ocu_cat=case_when(
+    occup1 %in% 1:5 ~ "ag/house",
+    occup1 == 7 ~ "fish",
+    occup1 %in% c(10,11,19) ~ "trade/shop",
+    occup1 %in% c(12,18) ~ "bar, waitress",
+    occup1 %in% c(23) ~ "sex",
+    !is.na(occup1) & occup1 %nin% c(1:5,7,10,11,19,12,18,23) ~ "other"
+  )) %>%
+  mutate(edu_cat=case_when(
+    educate==2 ~ "None",
+    educyrs %in% c(1,2) ~ "primary",
+    educyrs %in% c(3,4) ~ "secondary",
+    educyrs %in% c(5, 6,7,10,11) ~ "tech/uni"
+  )) %>%
+  mutate(community=substr(curr_id_ind,4,6)) %>%
+  mutate(comm_cat = if_else(community %in% c("38", "770", "771", "774"),"fishing","inland")) %>%
+  mutate(migrant=case_when(
+    residdys<91 | residwks <79 | residmos<=18 | residyrs <=1 ~ "migrant",
+    residmos>18 | residyrs>=2 ~ "resident"
+  )) %>%
+  mutate(
+    alc_before_sex=case_when(
+    alcrbsx==1 ~ "yes",
+    alcrbsx==2 ~ "no"
+    ),
+    alc_before_sex_partner=case_when(
+    alcpbsx==1 ~ "yes",
+    alcpbsx==2 ~ "no"
+    ),
+    apn_cat=case_when(
+    apn==1 ~ "yes",
+    apn==2 ~ "no"
+    ),
+    apn_test_cat=case_when(
+    apntest==1 ~ "yes",
+    apn==2 | apntest ==2 ~ "no",
+    apntest==3 ~ "already on ART"
+    )
+  ) %>% left_join(.,
+                  
+#age disparate
+partner_block %>%
+  mutate(
+    age_disparate_sex = case_when(
+      sex == "F" & rltnage == 1 & rltnyrs>=5 ~ 1,
+      sex == "F" & (rltnage %in% 2:3 | rltnyrs<5) ~ 0,
+      sex == "M" & rltnage == 2 & rltnyrs>=5 ~ 1,
+      sex == "M" & (rltnage %in% c(1,3) | rltnyrs<5) ~ 0,
+    ),
+      generational_sex = case_when(
+        sex == "F" & rltnage == 1 & rltnyrs>=10 ~ 1,
+        sex == "F" & (rltnage %in% 2:3 | rltnyrs<10) ~ 0,
+        sex == "M" & rltnage == 2 & rltnyrs>=10 ~ 1,
+        sex == "M" & (rltnage %in% c(1,3) | rltnyrs<10) ~ 0,
+    )
+  ) %>% 
+  group_by(study_id) %>%
+  mutate(disparate = if_else(any(age_disparate_sex==1),1,0),
+         generational = if_else(any(generational_sex==1),1,0)) %>%
+  dplyr::select(study_id,disparate,generational) %>% slice(1)
+
+                  ) %>%
+  left_join(.,
+   
+ #transactional sex
+partner_block %>% group_by(study_id) %>% mutate(transactional_sex = case_when(all(sexgiftp==4) & all(sexfinanc==2) & all(sexgiven==2) ~ 0, any(sexgiftp %in% 1:3) | any(sexfinanc==1) | any(sexgiven==1) ~ 1)) %>% slice(1) %>% ungroup() %>% dplyr::select(study_id,transactional_sex)         
+            
+            
+            ) %>% 
+  left_join(.,
+            
+#condom use
+partner_block %>% 
+  mutate(
+    condom_use = case_when(
+      rltn %in% c(1,2,3) & cndever==1 & rnyrcon == 3 ~ 1, #consistent with permanent partner
+      rltn %in% c(1,2,3) & (cndever== 2 | rnyrcon %in% 1:2) ~ 1, #inconsistent with permanent partner
+      rltn %nin% c(1,2,3) & cndever==1 & rnyrcon == 3 ~ 3, #consistent with casual partner
+      rltn %nin% c(1,2,3) & (cndever== 2 | rnyrcon %in% 1:2) ~ 4 #inconsistent with casual partner
+    )
+  )%>% 
+  group_by(study_id) %>%
+  dplyr::summarise(n=n(),condom_cat=max(condom_use,na.rm=T))%>%
+  dplyr::select(study_id,condom_cat)
+  
+            )
+```
+
+
+# Figure 1: Enrollment Flow Chart
+
+
+
+```{r, echo=T, warning=F,message=F}
+#count index by sex
+table(indexes$arm, indexes$sex)
+
+#count partner enrollment by sex, arm, sw status
+partners %>% group_by(sex, arm) %>%
+  dplyr::summarize(n=n())
+
+
+partners %>% 
+  filter(sex == "M" & arm=="case" & (sexworker!=1)) %>% 
+  mutate(enrolled_label = factor(enrolled,
+                                 levels = c(1,2,3,4,6),
+                                 labels = c("Enrolled", "Not enrolled", "Refused", "Untraceable", "Dead"))) %>% pull(enrolled_label) %>% table(.,useNA = "always")
+
+
+
+partners %>% 
+  filter(sex == "F" & arm=="case", sexworker==1) %>% 
+  mutate(enrolled_label = factor(enrolled,
+                                 levels = c(1,2,3,4,6),
+                                 labels = c("Enrolled", "Not enrolled", "Refused", "Untraceable", "Dead"))) %>% pull(enrolled_label) %>% table(.,useNA = "always")
+
+
+#associated venue sw by arm
+
+partners %>% filter(!is.na(venue_id)) %>% group_by(study_id_ind, venue_id) %>% slice(1) %>% ungroup() %>% group_by(sex, arm, venue_id) %>% dplyr::summarize(n=n())
+
+venues %>%
+  group_by(sex, arm, venue_id) %>% 
+  mutate(enrolled_label = factor(enrolled,
+                                 levels = c(1,2,3,4,6),
+                                 labels = c("Enrolled", "Not enrolled", "Refused", "Untraceable", "Dead"))) %>%
+  filter(enrolled_label=="Enrolled") %>%
+  dplyr::summarize(n=n())
+
+
+#venues - enrolled status
+
+venues %>% 
+  filter(sex == "F" & arm=="control") %>% 
+  mutate(enrolled_label = factor(enrolled,
+                                 levels = c(1,2,3,4,6),
+                                 labels = c("Enrolled", "Not enrolled", "Refused", "Untraceable", "Dead"))) %>% pull(enrolled_label) %>% table(.,useNA = "always")
+
+```
+
+```{r, echo=T}
+#upload figure finished in illustrator
+knitr::include_graphics(here("output", "figure1.jpg"))
+```
+
+
+# Table 1: Characteristics of Index Participants, Stratified by Study Group and Sex
+```{r,results='asis',echo=T}
+mycontrols  <- tableby.control(test=FALSE, total=T,
+                               numeric.stats=c("medianq1q3","range", "Nmiss"),
+                               cat.stats=c("countpct","Nmiss"),
+                               stats.labels=list(N='Count', medianq1q3='Median (Q1, Q3)', range="Min - Max",Nmiss="Missing"))
+
+
+tab1 <- tableby(sex_arm~
+                  ageyrs+
+                  age_cat+
+                  religion1+
+                  comm_cat+
+                  marital_status+
+                  edu_cat+
+                  ocu_cat+
+                  migrant+
+                  partner_cat+
+                  factor(disparate)+
+                  factor(generational)+
+                  factor(transactional_sex)+
+                  factor(circumcision)+
+                  factor(condom_cat)+
+                  factor(alc_before_sex)+
+                  factor(alc_before_sex_partner)+
+                  factor(prepever)+
+                  factor(prepuse)+ #corrected values not needed - A+H corrected dataset
+                  factor(apn_cat)+
+                  factor(apn_test_cat),
+                data=ind,
+                control = mycontrols
+                )
+
+mylabels <- list(
+  ageyrs="Age (years)",
+  age_cat="Age Categories"
+                 )
+                  
+
+summary(tab1, labelTranslations = mylabels, text=T)
+```
+
+
+# Table 2: Characteristics of Enrolled Partners and Sexworkers, Stratified by Study Group and Sex
+
+```{r,results='asis',echo=T}
+tab2 <- tableby(sex_arm~
+                  ageyrs+
+                  age_cat+
+                  religion_cat+
+                  comm_cat+
+                  marital_status+
+                  edu_cat+
+                  ocu_cat+
+                  migrant+
+                  factor(disparate)+
+                  factor(generational)+
+                  factor(transactional_sex)+
+                  factor(circumcision)+
+                  factor(condom_cat)+
+                  factor(alc_before_sex)+
+                  factor(alc_before_sex_partner)+
+                  factor(prepever)+
+                  prep_ever_cat+
+                  factor(prepuse)+
+                  prep_use_cat+
+                  factor(apn_cat)+
+                  factor(apn_test_cat),
+                data= rbind(pt %>% filter(enrolled_label=="Enrolled") ,
+                            vn%>% filter(enrolled_label=="Enrolled") %>% mutate(sex_arm="sw from venues")) %>% 
+                  mutate(prep_use_cat = case_when(
+                    finalhiv=="P" | is.na(finalhiv) ~ "positive or unknown status",
+                    prepuse==1 & finalhiv=="N" ~ "negative on prep",
+                    prepuse!=1 & finalhiv=="N" ~ "negative not on prep",
+                    is.na(prepuse) & finalhiv=="N" ~ "negative unknown prep status"
+                  ),
+                  prep_ever_cat = case_when(
+                    finalhiv=="P" | is.na(finalhiv) ~ "positive or unknown status",
+                    prepever==1 & finalhiv=="N" ~ "negative on prep",
+                    prepever!=1 & finalhiv=="N" ~ "negative not on prep",
+                    is.na(prepever) & finalhiv=="N" ~ "negative unknown prep status"
+                  )
+                  ) ,
+                control = mycontrols
+                )
+
+
+summary(tab2, labelTranslations = mylabels, text=T)
+```
+
+# Figure 2a-d: Characteristics of Reported Partners
+
+
+## Figure 2a: Number of Partners Reported Per Index by Sex and Arm
+```{r,echo=T}
+f2a<-ggplot(data=ind, aes(x=sex_arm,y=num_partners_reported)) + 
+  stat_dots(aes(fill=sex_arm, color=sex_arm),justification = 1.35,side="left", width=0.3) +
+  geom_boxplot(width = 0.12, outlier.color = NA, alpha = 0.5, aes(fill=sex_arm))+
+  stat_histinterval(aes(fill=sex_arm), adjust = .5, width = .6, justification = -.15, .width = 0, point_colour = NA,breaks=seq(-0.5,13.5,1))+
+  scale_y_continuous(breaks = seq(0,14,2), expand = c(0, 1), limits=c(-0.5,14))+
+  xlab(NULL)+ylab("Number of Partners Reported")+
+  theme_classic()+
+  theme(legend.position = "none", text = element_text(family = "Arial"))+
+  scale_fill_manual(values=c("#FC4E07","#E7B800", "#009E73", "#0072B2"))+
+  scale_color_manual(values=c("#FC4E07","#E7B800", "#009E73", "#0072B2"))
+
+f2a
+```
+
+## Figure 2b: Number of Partners Enrolled Per Index by Sex and Arm
+
+```{r,echo=T}
+f2b<-ggplot(data=ind, aes(x=sex_arm,y=num_partners_enrolled_reported)) + 
+  stat_dots(aes(fill=sex_arm, color=sex_arm),justification = 1.35,side="left", width=0.3) +
+  geom_boxplot(width = 0.12, outlier.color = NA, alpha = 0.5, aes(fill=sex_arm))+
+  stat_histinterval(aes(fill=sex_arm), adjust = .5, width = .6, justification = -.15, .width = 0, point_colour = NA,breaks=seq(-0.5,5.5,1))+
+  scale_y_continuous(breaks = seq(0,14,2), expand = c(0, 1), limits=c(-0.5,14))+
+  xlab(NULL)+ylab("Number of Partners Enrolled")+
+  theme_classic()+
+  theme(legend.position = "none", text = element_text(family = "Arial"))+
+  scale_fill_manual(values=c("#FC4E07","#E7B800", "#009E73", "#0072B2"))+
+  scale_color_manual(values=c("#FC4E07","#E7B800", "#009E73", "#0072B2"))
+
+f2b
+```
+
+## Figure 2c: Proportion of Partners Untraceable by Sex and Arm
+
+```{r, echo=T, warning=F}
+#get point estimates and standard errors
+
+untrace_reg<-glm(data=pt, enrolled_label %nin% c("Enrolled","Refused") ~ sex_arm, family=binomial(link = "logit"))
+untrace_sw_reg<-glm(data=pt %>% filter(sex=="F"), (enrolled_label %nin% c("Enrolled","Refused") & sexworker=="Sexworkers") ~ sex_arm, family=binomial(link = "logit"))
+
+#Figure 
+
+f2c<-cbind(pt %>% dplyr::select(sex_arm) %>% unique(), predict(untrace_reg,pt %>% dplyr::select(sex_arm) %>% unique(), se.fit=T)) %>%
+  set_names(c("sex_arm","logit_mean","se","scale")) %>%
+  mutate(mean=expit(logit_mean), ll=expit(logit_mean-1.96*se), ul=expit(logit_mean+1.96*se)) %>%
+ggplot(data=.,aes(x=sex_arm,y=mean))+
+  geom_bar(stat="identity",fill="#e7d4e8")+
+  geom_errorbar(aes(ymin=ll,ymax=ul),width=0, color="#9970ab", linewidth=2)+
+  xlab(NULL)+ylab("Proportion of Partners Untraceable")+
+  theme_classic()+
+  theme(text = element_text(family = "Arial"))+
+geom_bar(data=cbind(pt %>% filter(sex=="F") %>% dplyr::select(sex_arm) %>% unique(), predict(untrace_sw_reg,pt %>% filter(sex=="F") %>% dplyr::select(sex_arm) %>% unique(), se.fit=T)) %>%
+  set_names(c("sex_arm","logit_mean","se","scale")) %>%
+  mutate(mean=expit(logit_mean), ll=expit(logit_mean-1.96*se), ul=expit(logit_mean+1.96*se)),stat="identity",aes(color="Untraceable FSW"),fill=NA)+
+  geom_errorbar(data=cbind(pt %>% filter(sex=="F") %>% dplyr::select(sex_arm) %>% unique(), predict(untrace_sw_reg,pt %>% filter(sex=="F") %>% dplyr::select(sex_arm) %>% unique(), se.fit=T)) %>%
+  set_names(c("sex_arm","logit_mean","se","scale")) %>%
+  mutate(mean=expit(logit_mean), ll=expit(logit_mean-1.96*se), ul=expit(logit_mean+1.96*se)),aes(ymin=ll,ymax=ul),width=0, color="black", linewidth=2)+
+  scale_color_manual(name=NULL,values=c("Untraceable FSW"="black"))+
+  theme(legend.position = c(0.8, 0.8))
+
+f2c
+```
+
+## Figure 2d: Number of FSW Reported by Arm
+
+```{r,echo=T}
+f2d<-ggplot(data=ind %>% filter(sex=="M"),aes(y=num_fsw_reported))+
+  geom_histogram(bins=12,aes(fill=fct_rev(sex_arm))) + coord_flip()+
+  scale_y_continuous(breaks=seq(0,12,2))+
+  ylab("Number of FSW Partners Reported")+
+  xlab("Count")+
+  theme_classic()+
+  theme(text = element_text(family = "Arial"))+
+  scale_fill_manual(name=NULL,values=c("#E7B800","#FC4E07"))+
+  theme(legend.position = c(0.8, 0.8))
+
+f2d
+```
+
+## Figure 2a-d combined
+
+```{r,echo=T}
+#create figure for pub
+lay<-rbind(c(1,1,2,2),
+           c(3,3,4,4))
+  
+
+ggsave(here("output","figure2a-d.jpg"),dpi=300,width=15,height=10,
+plot=grid.arrange(
+  f2a+ theme(text=element_text(size=20)),
+  f2b+ theme(text=element_text(size=20)),
+  f2c+ theme(text=element_text(size=20)),
+  f2d+ theme(text=element_text(size=20)),
+  layout_matrix=lay))
+```
+
+
+
+# Figure 3: Sexual partner networks of persons with incident HIV infection and age, gender, sex, community, and religion matched controls without HIV including HIV viral suppression status and self-reported PrEP use
+
+
+```{r, echo=T}
+#create custom triangle shape for network diagram - doesn't exist in base package
+
+mytriangle <- function(coords, v = NULL, params) {
+  vertex.color <- params("vertex", "color")
+  if (length(vertex.color) != 1 && !is.null(v)) {
+    vertex.color <- vertex.color[v]
+  }
+  vertex.size <- 1 / 200 * params("vertex", "size")
+  if (length(vertex.size) != 1 && !is.null(v)) {
+    vertex.size <- vertex.size[v]
+  }
+
+  symbols(
+    x = coords[, 1], y = coords[, 2], bg = vertex.color,
+    stars = cbind(vertex.size, vertex.size, vertex.size),
+    add = TRUE, inches = FALSE
+  )
+}
+
+add_shape("triangle",
+  clip = igraph.shape.noclip,
+  plot = mytriangle
+)
+```
+
+
+
+```{r, echo=T}
+#choose sex and create network figure for cases
+
+cat<-"Female case" #can change to Male/Female case
+
+pt_id_edit<-pt %>% filter(sex_arm==cat) %>% group_by(study_id_ind) %>% arrange(study_id_ind) %>% mutate(pt_id_new=if_else(!is.na(study_id)&study_id %nin% c("NAR20","NAR21","R20","R21"),study_id,paste(study_id_ind,row_number(),sep="_"))) %>% ungroup() %>% 
+  mutate(hiv_status=case_when(
+    enrolled_label == "Enrolled" & finalhiv=="P" & (viremic_pos!=1 | is.na(viremic_pos)) ~ "HIV Positive - Suppressed or Unknown",
+    enrolled_label == "Enrolled" & finalhiv=="P" & viremic_pos==1 ~ "Viremic",
+    enrolled_label == "Enrolled" & finalhiv=="N" & (prepuse!=1| is.na(prepuse)) ~ "HIV Negative",
+    enrolled_label == "Enrolled" & finalhiv=="N"& prepuse==1  ~ "PrEP",
+    enrolled_label == "Enrolled" & is.na(finalhiv) ~ "Unknown",
+    enrolled_label != "Enrolled" ~ "Unknown"
+  )) %>% mutate(sexworker=if_else(sex=="M","Non-sexworkers",sexworker))
+
+pairs <- pt_id_edit %>% dplyr::select(study_id_ind, pt_id_new) %>% set_names(c("index","partner"))
+
+
+index_participants <- ind%>% filter(sex_arm==cat) %>% pull(study_id_ind)
+index_participants_viremic <- ind%>% filter(sex_arm==cat) %>% filter(viremic_pos==1)%>%pull(study_id_ind)
+partner_list <- split(pairs$partner, pairs$index)
+
+
+edges <- c()
+
+# Loop over index participants and add partners
+for (i in seq_along(index_participants)) {
+
+  index <- index_participants[i]
+  
+
+  if (!is.null(partner_list[[index]])) { 
+    for (partner in partner_list[[index]]) {
+      edges <- c(edges, index, partner)
+    }
+  }
+}
+
+
+g <- graph(edges)
+
+V(g)$hiv_status<-pt_id_edit$hiv_status[match(V(g)$name, pt_id_edit$pt_id_new)]
+V(g)$hiv_status[V(g) %>% names() %in% index_participants] <- "HIV Positive - Suppressed or Unknown"
+V(g)$hiv_status[V(g) %>% names() %in% index_participants_viremic] <- "Viremic"
+V(g)$type[V(g) %>% names() %in% index_participants] <- "Index"
+V(g)$type[V(g) %>% names() %nin% index_participants] <- "Partner"
+V(g)$sexwork<-pt_id_edit$sexworker[match(V(g)$name, pt_id_edit$pt_id_new)]
+
+
+layout <- layout_with_fr(g)  
+
+hiv_colors <- c("HIV Positive - Suppressed or Unknown" = "#fee0b6", "Viremic"="#e08214", "HIV Negative" = "#4393c3", "PrEP" = "#d1e5f0", "Unknown" = "gray","Index"="black")
+vertex_shapes <- ifelse(V(g)$type == "Index", "square", ifelse(V(g)$sexwork=="Sexworkers","triangle","circle"))
+
+
+jpeg(paste0(here("output"),"/",cat," network.jpg"), width = 2400, height = 2400, quality=100)  # Set file name and image size
+
+plot(g, layout = layout, vertex.size = 4, vertex.label = NA, edge.arrow.size = 0, vertex.color= hiv_colors[V(g)$hiv_status], edge.color="black",vertex.shape = vertex_shapes)
+
+dev.off()
+
+```
+
+
+```{r,echo=T}
+#choose sex and create network figure for controls
+
+cat<-"Female control"  #can change to Male/Female control
+
+pt_id_edit<-pt %>% filter(sex_arm==cat) %>% group_by(study_id_ind) %>% arrange(study_id_ind) %>% mutate(pt_id_new=if_else(!is.na(study_id)&study_id %nin% c("NAR20","NAR21","R20","R21"),study_id,paste(study_id_ind,row_number(),sep="_"))) %>% ungroup() %>% 
+  mutate(hiv_status=case_when(
+    enrolled_label == "Enrolled" & finalhiv=="P" & (viremic_pos!=1 | is.na(viremic_pos)) ~ "HIV Positive - Suppressed or Unknown",
+    enrolled_label == "Enrolled" & finalhiv=="P" & viremic_pos==1 ~ "Viremic",
+    enrolled_label == "Enrolled" & finalhiv=="N" & (prepuse!=1| is.na(prepuse)) ~ "HIV Negative",
+    enrolled_label == "Enrolled" & finalhiv=="N"& prepuse==1  ~ "PrEP",
+    enrolled_label == "Enrolled" & is.na(finalhiv) ~ "Unknown",
+    enrolled_label != "Enrolled" ~ "Unknown"
+  )) %>% mutate(sexworker=if_else(sex=="M","Non-sexworkers",sexworker))
+
+pairs <- pt_id_edit %>% dplyr::select(study_id_ind, pt_id_new) %>% set_names(c("index","partner"))
+
+
+index_participants <- ind%>% filter(sex_arm==cat) %>% pull(study_id_ind)
+index_participants_prep <- ind%>% filter(sex_arm==cat) %>% filter(prepuse==1)%>%pull(study_id_ind)
+partner_list <- split(pairs$partner, pairs$index)
+
+
+edges <- c()
+
+# Loop over index participants and add partners
+for (i in seq_along(index_participants)) {
+
+  index <- index_participants[i]
+  
+  if (!is.null(partner_list[[index]])) {  
+    for (partner in partner_list[[index]]) {
+      edges <- c(edges, index, partner)
+    }
+  }
+}
+
+g <- graph(edges)
+
+V(g)$hiv_status<-pt_id_edit$hiv_status[match(V(g)$name, pt_id_edit$pt_id_new)]
+V(g)$hiv_status[V(g) %>% names() %in% index_participants] <- "HIV Negative"
+V(g)$hiv_status[V(g) %>% names() %in% index_participants_prep] <- "PrEP"
+V(g)$type[V(g) %>% names() %in% index_participants] <- "Index"
+V(g)$type[V(g) %>% names() %nin% index_participants] <- "Partner"
+V(g)$sexwork<-pt_id_edit$sexworker[match(V(g)$name, pt_id_edit$pt_id_new)]
+
+
+layout <- layout_with_fr(g)  
+
+hiv_colors <- c("HIV Positive - Suppressed or Unknown" = "#fee0b6", "Viremic"="#e08214", "HIV Negative" = "#4393c3", "PrEP" = "#d1e5f0", "Unknown" = "gray","Index"="black")
+vertex_shapes <- ifelse(V(g)$type == "Index", "square", ifelse(V(g)$sexwork=="Sexworkers","triangle","circle"))
+
+
+jpeg(paste0(here("output"),"/",cat," network.jpg"), width = 2400, height = 2400, quality=100)  
+
+plot(g, layout = layout, vertex.size = 4, vertex.label = NA, edge.arrow.size = 0, vertex.color= hiv_colors[V(g)$hiv_status], edge.color="black",vertex.shape = vertex_shapes)
+
+dev.off()
+```
+
+```{r,echo=T}
+#create images for legend
+
+hiv_colors <- c("HIV Positive - Suppressed or Unknown" = "#fee0b6", 
+                "Viremic" = "#e08214", 
+                "HIV Negative" = "#4393c3", 
+                "PrEP" = "#d1e5f0", 
+                "Unknown" = "gray", 
+                "Index" = "black",
+                "Sexworker"="black",
+                "Partner - non-sw"="black")
+
+example_shapes <- c(22, 22, 22, 22, 22, 22, 17, 21)
+
+n <- length(hiv_colors)
+
+for (i in seq_along(hiv_colors)) {
+
+  png(paste0(here("output"),"/fig3_legend/legend_symbol_", names(hiv_colors)[i], ".png"), width = 2400, height = 2400) 
+
+  par(bg = "transparent") 
+  
+  plot(1, type = "n", xlim = c(0.9, 1.1), ylim = c(0.9, 1.1), axes = FALSE, xlab = "", ylab = "")
+  
+
+  points(1, 1, pch = example_shapes[i], col = "black", bg = hiv_colors[i], cex = 4) 
+  
+  dev.off() 
+}
+```
+
+```{r, echo=T}
+#upload figure finished in illustrator
+knitr::include_graphics(here("output", "figure3.jpg"))
+```
+
+
+# Primary Outcomes
+```{r,echo=T}
+#Conditional logistic regression for outcomes
+
+reg_output<-rbind(
+### ALL
+
+#Reported >=1 person with HIV
+clogit((num_hivpos_reported>=1) ~ fct_rev(arm) + strata(pair_id),
+                  data = ind) %>% 
+  (function(x) cbind(coef(x), sqrt(vcov(x))) %>% as.data.frame() %>% set_names(c("coef","sd")) %>% mutate(reg="all - hiv")),
+
+#Reported >=1 person with HIV viremia
+clogit((num_viremic_reported>=1) ~ fct_rev(arm) + strata(pair_id),
+                  data = ind) %>% 
+  (function(x) cbind(coef(x), sqrt(vcov(x))) %>% as.data.frame() %>% set_names(c("coef","sd")) %>% mutate(reg="all - viremia")),
+
+
+### MEN
+#Reported >=1 person with HIV
+clogit((num_hivpos_reported>=1) ~ fct_rev(arm) + strata(pair_id),
+                  data = ind%>% filter(sex=="M")) %>% 
+  (function(x) cbind(coef(x), sqrt(vcov(x))) %>% as.data.frame() %>% set_names(c("coef","sd")) %>% mutate(reg="men - hiv")),
+
+#Reported >=1 person with HIV viremia
+clogit((num_viremic_reported>=1) ~ fct_rev(arm) + strata(pair_id),
+                  data = ind%>% filter(sex=="M")) %>% 
+  (function(x) cbind(coef(x), sqrt(vcov(x))) %>% as.data.frame() %>% set_names(c("coef","sd")) %>% mutate(reg="men - viremia")),
+#Reported >=1 FSW
+clogit((num_fsw_reported>=1) ~ fct_rev(arm) + strata(pair_id),
+                  data = ind %>% filter(sex=="M")) %>% 
+  (function(x) cbind(coef(x), sqrt(vcov(x))) %>% as.data.frame() %>% set_names(c("coef","sd")) %>% mutate(reg="men - fsw")),
+
+### WOMEN
+#Reported >=1 person with HIV
+clogit((num_hivpos_reported>=1) ~ fct_rev(arm) + strata(pair_id),
+                  data = ind%>% filter(sex=="F"))%>% 
+  (function(x) cbind(coef(x), sqrt(vcov(x))) %>% as.data.frame() %>% set_names(c("coef","sd")) %>% mutate(reg="women - hiv")),
+
+#Reported >=1 person with HIV viremia
+clogit((num_viremic_reported>=1) ~ fct_rev(arm) + strata(pair_id),
+                  data = ind%>% filter(sex=="F"))%>% 
+  (function(x) cbind(coef(x), sqrt(vcov(x))) %>% as.data.frame() %>% set_names(c("coef","sd")) %>% mutate(reg="women - viremia")),
+
+
+## FISHING
+#Reported >=1 person with HIV
+clogit((num_hivpos_reported>=1) ~ fct_rev(arm) + strata(pair_id),
+                  data = ind%>% filter(comm_cat == "fishing")) %>% 
+  (function(x) cbind(coef(x), sqrt(vcov(x))) %>% as.data.frame() %>% set_names(c("coef","sd")) %>% mutate(reg="fishing - hiv")),
+
+#Reported >=1 person with HIV viremia
+clogit((num_viremic_reported>=1) ~ fct_rev(arm) + strata(pair_id),
+                  data = ind%>% filter(comm_cat == "fishing")) %>% 
+  (function(x) cbind(coef(x), sqrt(vcov(x))) %>% as.data.frame() %>% set_names(c("coef","sd")) %>% mutate(reg="fishing - viremia")),
+
+
+#Reported >=1 FSW
+clogit((num_fsw_reported>=1) ~ fct_rev(arm) + strata(pair_id),
+                  data = ind %>% filter(sex=="M",comm_cat == "fishing"))%>% 
+  (function(x) cbind(coef(x), sqrt(vcov(x))) %>% as.data.frame() %>% set_names(c("coef","sd")) %>% mutate(reg="fishing men - fsw")),
+
+
+
+## INLAND
+
+#Reported >=1 person with HIV
+clogit((num_hivpos_reported>=1) ~ fct_rev(arm) + strata(pair_id),
+                  data = ind%>% filter(comm_cat == "inland")) %>% 
+  (function(x) cbind(coef(x), sqrt(vcov(x))) %>% as.data.frame() %>% set_names(c("coef","sd")) %>% mutate(reg="inland - hiv")),
+
+#Reported >=1 person with HIV viremia
+clogit((num_viremic_reported>=1) ~ fct_rev(arm) + strata(pair_id),
+                  data = ind%>% filter(comm_cat == "inland")) %>% 
+  (function(x) cbind(coef(x), sqrt(vcov(x))) %>% as.data.frame() %>% set_names(c("coef","sd")) %>% mutate(reg="inland - viremia")),
+
+
+#Reported >=1 FSW
+clogit((num_fsw_reported>=1) ~ fct_rev(arm) + strata(pair_id),
+                  data = ind %>% filter(sex=="M",comm_cat == "inland"))%>% 
+  (function(x) cbind(coef(x), sqrt(vcov(x))) %>% as.data.frame() %>% set_names(c("coef","sd")) %>% mutate(reg="inland men - fsw"))
+) %>% remove_rownames() %>%
+  mutate(or=exp(coef),ll=exp(coef-1.96*sd), ul=exp(coef+1.96*sd)) %>%
+  mutate(sex=if_else(grepl("women",reg),"women",if_else(grepl("men",reg),"men","all"))) %>%
+  mutate(comm=if_else(grepl("inland",reg),"inland",if_else(grepl("fishing",reg),"fishing","all"))) %>%
+  mutate(outcome=if_else(grepl("hiv",reg),"At least one partner with HIV",if_else(grepl("viremia",reg),"At least one partner with viremia","At least one FSW partner")))
+```
+

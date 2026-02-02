@@ -1,0 +1,57 @@
+# =========================
+# Data and generated output
+# =========================
+
+# Never commit raw data
+/data/*
+!/data/.gitkeep
+
+# Never commit processed data
+/processed_data/*
+!/processed_data/.gitkeep
+
+# Never commit outputs (figures, tables, simulations, etc.)
+/output/*
+!/output/.gitkeep
+
+
+# =========================
+# Temporary / intermediate
+# =========================
+
+*.tmp
+*.log
+*.bak
+*.swp
+*.swo
+*~
+
+# =========================
+# R
+# =========================
+
+.Rhistory
+.RData
+.Ruserdata
+
+
+# =========================
+# OS / editor junk
+# =========================
+
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.code-workspace
+
+
+# =========================
+# Build / cache
+# =========================
+
+.cache/
+dist/
+build/
+*.egg-info/
+

@@ -1,0 +1,658 @@
+---
+title: 'Hard-to-Reach Aim 2: Creating the Analytic Dataset'
+author: "Aleya Khalifa, edits by Griffin Bell"
+date: "`r Sys.Date()`"
+output: 
+  html_document:
+    toc: true
+    toc_float: true
+    code_folding: hide
+  word_document: default
+---
+
+```{r setup, include = FALSE}
+knitr::opts_knit$set(root.dir = "C:/Users/gjbel/OneDrive - Johns Hopkins/RHSP R01 Hard to Reach/analysis_aim_2/data")
+```
+
+This code is used to clean the data from hard-to-reach aim 2, including participants' data from the RCCS survey and census.
+
+```{r packages}
+library(tidyverse)
+library(readxl)
+library(janitor)
+library(DiagrammeR)
+```
+
+# I. Load data
+
+## A. Edit tracking details
+
+All datasets are filtered to Round 20 participants, only.
+
+-   `tracking` is extracted from the H2R study team's excel file used to record enrollment outcomes among identified incident cases. This is where cases are logged as "untraceable" or "refused" to provide partners. It does not apply for controls, since the study team enrolled a different control whenever they found one who was untraceable or had refused. We use these tracking details to describe study flow and create the final list of case-control pairs.
+
+```{r tracking_datasets}
+tracking_r20 <- read_excel("./tracking files/Hard to reach incidence reporting Log for Aim 2-3 06 SEPT 2023.xlsx",
+                             sheet = "Incident cases",
+                             range = "B2:K167") %>%
+  clean_names() %>%
+  select(rccs_studyid, hard_to_reach_study_id, sex, age, community, religion, willing_to_name_partners_participate_in_apn, number_of_partners_named) %>%
+  rename(willing = willing_to_name_partners_participate_in_apn,
+         num_partners = number_of_partners_named) %>%
+  mutate(case_refused = case_when(willing == "REFUSED" | grepl("NO", willing) ~ 1,
+                             .default = NA),
+         case_untraceable = case_when(grepl("traceable", willing) | 
+                                   grepl("UNTRACEABLE", willing) ~ 1,
+                                 .default = NA),
+         case_complete = case_when(case_refused == 1 | case_untraceable == 1 ~ 0,
+                                   .default = 1)) %>%
+  select(rccs_studyid, case_refused, case_untraceable, case_complete) %>%
+  distinct() %>% 
+  mutate(study_id_ind = paste0(rccs_studyid, "R20"),
+         study_id = paste0(rccs_studyid, "R20"))
+
+tracking_r21 <- read_excel("./tracking files/AIM 2 INCIDENT CASE LOG PHASE 2 29 FEB 2024.xlsx",
+                             sheet = "INCIDENT CASES",
+                             range = "B2:K41") %>%
+  clean_names() %>%
+  select(rccs_studyid, hard_to_reach_study_id, sex, age, community, religion, willing_to_name_partners_participate_in_apn, number_of_partners_named) %>%
+  rename(willing = willing_to_name_partners_participate_in_apn,
+         num_partners = number_of_partners_named) %>%
+  mutate(case_refused = case_when(willing == "REFUSED" | grepl("NO", willing) ~ 1,
+                             .default = NA),
+         case_untraceable = case_when(grepl("traceable", willing) | 
+                                   grepl("UNTRACEABLE", willing) ~ 1,
+                                 .default = NA),
+         case_complete = case_when(case_refused == 1 | case_untraceable == 1 ~ 0,
+                                   .default = 1)) %>%
+  select(rccs_studyid, case_refused, case_untraceable, case_complete) %>%
+  distinct() %>% 
+  mutate(study_id_ind = paste0(rccs_studyid, "R21"),
+         study_id = paste0(rccs_studyid, "R21"))
+
+tracking <- rbind(tracking_r20, tracking_r21)
+```
+
+## B. Edit H2R Aim2 datasets
+
+-   `caselog` matches incident cases to their HIV negative controls.
+
+```{r}
+caselog <- read_excel("Incidentcaselog_28_10_2024.xlsx") %>% #updated
+  rename(study_id = study_id1)
+```
+
+-   `aim2` includes all HIV & survey data from cases, controls, and their sexual partners (both individually-reported and venue-based).
+
+```{r survey_datasets}
+aim2 <- read_excel("htr3_updated_2024_10_29.xlsx") %>%
+  rename(locationgiven = spouse_location,
+         contactgiven = contact) %>%
+  relocate(study_id_ind, curr_id_ind, study_id, curr_id, curr_id_htr, htrmemid, arm, category,
+           partnergiven, namegiven, rltnhead, sexworker, enrolled, ledtovenue, 
+           venue_id, venue, sex, ageyrs, comm_num, married, polygamous) %>%
+  mutate(study_id = ifelse(study_id=="NA", NA, study_id),
+         study_id = ifelse(is.na(study_id) & category == "Index", study_id_ind, study_id),
+         study_id = ifelse((study_id=="R20" | study_id=="R21" | study_id=="NAR20" | is.na(study_id)) & category=="Index", study_id_ind, study_id),
+         rltnhead = as.numeric(rltnhead), 
+         enrolled = as.numeric(enrolled),
+         sexworker = as.numeric(sexworker),
+         namegiven = as.numeric(namegiven),
+         ledtovenue = as.numeric(ledtovenue),
+         partnergiven = as.numeric(partnergiven),
+         venue = as.numeric(venue),
+         venue = ifelse(category=="Index",NA,
+                        ifelse(category=="Partner" & (venue ==2 | is.na(venue)), 0, 
+                               ifelse(category== "Partner" & venue==1 , 1, venue)))) # edit venue b/c was recorded as NA at start of study
+```
+
+**Replace NA value with values shared by Anthony on May 1, 2024**
+
+Load corrections
+
+```{r}
+missing_arv_an <-  read_csv("./corrections from anthony/missing_arv_AN.csv") %>%
+  rename(cuarvmed_corrected = cuarvmed,
+         hivrslt_corrected = hivrslt) %>%
+  select(study_id,cuarvmed_corrected,hivrslt_corrected)
+
+missing_prep_an <-  read_csv("./corrections from anthony/missing_prep_AN.csv") %>%
+  rename(prepever_corrected = prepever,
+         prepuse_corrected = prepuse) %>%
+  select(study_id,prepever_corrected,prepuse_corrected)
+```
+
+Merge and replace NA values
+
+```{r}
+aim2 <- aim2 %>%
+  left_join(missing_arv_an, by = "study_id") %>%
+  left_join(missing_prep_an, by = "study_id") %>%  
+  mutate(hivrslt = 
+           ifelse(is.na(hivrslt) & !is.na(hivrslt_corrected), 
+                  hivrslt_corrected, 
+                  hivrslt),
+         cuarvmed = 
+           ifelse(is.na(cuarvmed) & !is.na(cuarvmed_corrected), 
+                  cuarvmed_corrected, 
+                  cuarvmed),
+         prepever = 
+           ifelse(is.na(prepever) & !is.na(prepever_corrected), 
+                  prepever_corrected, 
+                  prepever),
+         prepuse = 
+           ifelse(is.na(prepuse) & !is.na(prepuse_corrected), 
+                  prepuse_corrected, 
+                  prepuse),)
+```
+
+**NOTE** Some enrolled partners are missing study_id. Here, adding their study_id as include in the HIV dataset.
+
+```{r}
+aim2 <- aim2 %>% 
+  mutate(study_id = ifelse(study_id=="0096000362091", "F143884R20", study_id),
+         study_id = ifelse(study_id=="0126000371918", "C102517R20", study_id),
+         study_id = ifelse(study_id=="0126000390092", "F144431R20", study_id))
+```
+
+Save a file of all ID variables:
+-   `curr_id`: RCCS census ID - use this to separate individuals who were enrolled once as an index and also as a partner
+-   `study_id`: RCCS survey ID - this will be the same for individuals whether they were an index, a partner, or both. Always group partners by their index using this ID.
+
+Note: Those not enrolled in the study (e.g., untraceables) will have a curr_id but not other IDs. Those who were reached but refused may have a curr_id but no study_id.
+
+```{r}
+ids <- aim2 %>%
+ select(curr_id) %>%
+  distinct()
+```
+
+## C. Edit HIV dataset
+
+-   `hiv` contains serostatus and viral load data on all H2R participants as of 23 January 2024. 
+
+```{r}
+hiv <- read_excel("./flowhtr_19_04_2024.xlsx", col_types = "text") %>%
+  select(study_id, visitno, study_idvis, copies_R20, copies_R21, finalhiv_R20, finalhiv_r21) %>% 
+  distinct() %>% 
+  mutate(copies_lab = ifelse(!is.na(copies_R20), copies_R20, copies_R21),
+         finalhiv_lab = ifelse(!is.na(finalhiv_R20), finalhiv_R20, finalhiv_r21)) %>%  # combine lab data from R20 and R21 into single variables
+  mutate(
+    study_id = ifelse(is.na(study_idvis) | study_idvis == "NAR20" | study_idvis == "R20" | study_idvis == "R21", NA, 
+                      study_idvis),
+    copies_lab = case_when(
+      finalhiv_lab=="N" ~ NA, 
+      .default = copies_lab)) %>%
+  mutate(study_id_visitno = ifelse(is.na(study_id), NA, paste0(study_id, visitno))) %>% 
+  filter(!is.na(study_id) & study_id!="")
+```
+
+**Replace NA value with values shared by Anthony on May 1, 2024**
+
+Load corrections
+
+```{r}
+missing_serostatus_an <-  read_csv("./corrections from anthony/missing_serostatus_AN.csv") %>%
+  rename(finalhiv_lab_corrected = serostatus) %>% 
+  select(study_id, finalhiv_lab_corrected)
+
+missing_copies_an <-  read_csv("./corrections from anthony/missing_copies_AN.csv") %>%
+  rename(copies_lab_corrected = copies) %>% 
+  select(study_id, copies_lab_corrected) %>%
+  filter(!is.na(copies_lab_corrected))
+```
+
+Merge and replace NA values
+
+```{r}
+hiv <- hiv %>%
+  left_join(missing_serostatus_an, by = "study_id") %>%
+  full_join(missing_copies_an, by = "study_id") %>%  
+  mutate(finalhiv_lab = 
+           ifelse((is.na(finalhiv_lab) | finalhiv_lab=="WP") & !is.na(finalhiv_lab_corrected), 
+                  finalhiv_lab_corrected, 
+                  finalhiv_lab),
+         copies_lab = 
+           ifelse(is.na(copies_lab) & !is.na(copies_lab_corrected), 
+                  copies_lab_corrected, 
+                  copies_lab))
+```
+
+**Check for duplicates** - these should be people who were enrolled once as an index and again as a partner.
+```{r}
+hiv %>% 
+  mutate(dup = duplicated(study_id, visitno)) %>%
+  filter(dup == TRUE) %>%
+  select(study_id, dup)
+```
+
+**Derive suppression status**
+
+```{r}
+hiv <- hiv %>% 
+  mutate(copies_num = ifelse(copies_lab=="BD" | copies_lab=="< 150" | copies_lab=="< 40", 0,
+      copies_lab),
+    copies_num = as.numeric(copies_num),
+    suppressed = case_when(copies_num < 200 ~ 1,
+      copies_num >= 200 ~ 0,
+      .default = NA))
+```
+
+
+## D. Edit untraceable SW and venue-enrolled SW
+
+First, combine venue IDs 7 and 8 because sex workers (SW) work at both, and clients can visit both within a night. They are located next to each other.
+
+```{r}
+aim2 <- aim2 %>%
+  mutate(venue_id = ifelse(venue_id ==7 | venue_id ==8, "7/8", venue_id))
+```
+
+Create rows for untraceable sex workers based on sum(partnergiven). Then, all should have partnergiven ==1.
+
+```{r}
+aim2_untraceable_sw <- aim2 %>%
+  filter(category == "Partner") %>%
+  group_by(study_id_ind, curr_id_ind, venue_id, arm) %>%
+  dplyr::summarize(sum_sw = sum(sexworker==1 & !is.na(venue_id) & partnergiven==1)) %>%
+  filter(sum_sw > 0) %>%
+  group_by(study_id_ind) %>% 
+  slice(rep(1:n(), each = sum_sw)) %>% 
+  mutate(sum_sw = rep(1),
+         sex = "F",
+         rltnhead =5, 
+         enrolled =4,
+         sexworker =1,
+         venue = 0,
+         namegiven =2,
+         ledtovenue =1,
+         partnergiven =1,
+         category = "Partner",
+         study_id = paste(study_id_ind, "_unknown_",row_number())) %>%
+  select(-sum_sw)
+```
+
+Append to h2r dataset. Edit `rltnhead`, `partnergiven` and `ledtovenue` for sex workers who were indeed enrolled at the venue.
+
+```{r}
+aim2 <- bind_rows(aim2, aim2_untraceable_sw) %>%
+  relocate(study_id_ind, study_id, arm, category, enrolled, rltnhead, sexworker, venue, venue_id, ledtovenue, partnergiven, namegiven) %>%
+  mutate(partnergiven = ifelse(venue==1 & sexworker==1, 2, partnergiven),
+         ledtovenue = ifelse(venue==1 & sexworker==1, 2, ledtovenue),
+         rltnhead = ifelse(partnergiven==2 & venue==1 & ledtovenue==2, 5, rltnhead),
+         sexworker = ifelse(partnergiven==2 & venue==1 & ledtovenue==2, 1, sexworker))
+```
+
+Check `venue` vs. `partnergiven`. All partnergiven==1 should have venue==0 and vice-versa.
+
+```{r}
+aim2 %>% filter(category== "Partner") %>% tabyl(partnergiven, venue)
+```
+
+Correct values.
+
+```{r}
+aim2 <- aim2 %>% 
+  mutate(venue = ifelse(category == "Partner" & partnergiven==1 & rltnhead!=5 & (venue==1 | venue==8), 0, venue),
+         venue = ifelse(category == "Partner" & partnergiven==2 & (rltnhead==5 | sexworker==1) & ledtovenue==2, 1, venue),
+         partnergiven = ifelse(category == "Partner" & venue==0 & rltnhead!=5, 1, partnergiven))
+```
+
+Check again. 
+
+```{r}
+aim2 %>% filter(category== "Partner") %>% tabyl(partnergiven, venue)
+```
+
+Correct to sexworker ==1 if venue ==1 & rltnhead==5, and sexworker ==2 if rltnhead !=5
+
+```{r}
+aim2 <- aim2 %>% 
+  mutate(sexworker = ifelse(venue==1, 1, sexworker),
+         sexworker = ifelse(rltnhead !=5, 2, sexworker))
+```
+
+# II. Format/derive necessary variables
+
+## A. HIV serology
+
+We need some basic HIV testing and serology information for the analysis. Here, we format:
+
+-   `last_neg_test_r`: (round) from lastnegv
+-   `last_pos_test_r`: (round) from lastposv
+-   `finalhiv`: HIV status
+-   `incident_type`: if identified new HIV case, how they were identified (HIV+ test, longview group2, recency assay)
+-   `copies`: Number of HIV viral load copies
+-   `suppressed`: Whether virally suppressed or not based on copies <200
+-   `rhivever`: Self-reported ever tested for HIV
+-   `hivperiod`:
+-   `hivrslt`:
+-   `serostatus`: Whether individual is HIV positive or negative based on hivrslt and finalhiv
+-   `prep_neg`: PrEP use among HIV negatives
+-   `art_pos`: ART use among HIV positives. Note: Recoded people as NOT on ART if they were seropositive but did not know their HIV positive result at the time of survey
+-   `viremic_pos`: Viremia among HIV positives
+
+Merge viral load results and create `serostatus` variable.
+
+**IGNORING PREP STATUS FOR NOW - INCORPORATE LATER ONCE DATA IS UPDATED**
+
+```{r}
+aim2 <- aim2 %>%
+  distinct() %>%
+  left_join(hiv, by = "study_id", na_matches = "never") %>%
+  mutate(finalhiv = ifelse(category == "Index" & arm=="Incident", "P",
+                           ifelse(category == "Index" & arm=="control", "N",
+                                  finalhiv_lab)), ## ensure all cases are positive and all controls are negative
+         finalhiv = ifelse(is.na(finalhiv), finalhiv_lab, finalhiv), #replace with lab values if missing
+         serostatus = ifelse(finalhiv == "P" | finalhiv == "S", 1,
+                             ifelse(finalhiv == "N", 0, 
+                                    NA)),
+         prep = case_when(
+           prepuse==1 ~ 1,
+           prepuse==2 | prepuse==7 | prepever==2 | hivrslt==2 ~ 0,
+           .default = NA),
+         prep_neg = case_when(
+           serostatus == 0 & prep == 1 ~ 1,
+           serostatus == 0 & prep == 0 ~ 0,
+           .default = NA),
+         prep_pos = case_when(
+           serostatus == 1 & prep == 1 ~ 1,
+           serostatus == 1 & prep == 0 ~ 0,
+           .default = NA),
+         art = case_when(
+           hivrslt==2 & cuarvmed==1 ~ 1,
+           hivrslt==2 & (hivcare==2 | arvmed==2 | cuarvmed==2 | cuarvmed==7) ~ 0,
+           .default = NA),
+         art_pos = case_when(
+           serostatus == 1 & art == 1 ~ 1,
+           serostatus == 1 & (art == 0 | hivrslt!=2) ~ 0,
+           .default = NA),
+         viremic_pos = ifelse(serostatus == 1 & suppressed == 1, 0,
+                              ifelse(serostatus ==1 & suppressed == 0, 1, 
+                                     NA)),
+         circumcision = ifelse(sex == "M" & circum == 1, 1,
+                              ifelse(sex == "M" & circum == 2, 0,
+                                     NA)))
+```
+
+
+## B. Sociodemographic characteristics
+
+We also need to create sociodemographic variables to describe the sample. Here, we create:
+
+-   `relationship`
+-   `occupation` - hiding code for now, will incorporate when the occup1 variable is included.
+
+
+```{r}
+aim2 <- aim2 %>% 
+  mutate(relationship = ifelse(category=="Index",NA,
+                               ifelse(category=="Partner" & rltnhead==2,"Spouse",
+                                      ifelse(category=="Partner" & rltnhead==3, "Boyfriend/girlfriend",
+                                             ifelse(category=="Partner" & rltnhead==4, "Casual partner",
+                                                    ifelse(category=="Partner" & rltnhead==5, "Sex worker",
+                                                           ifelse(category=="Partner" & rltnhead==6,
+                                                                  "Visitor",NA)))))),
+         occupation = ifelse(occup1==1 | occup1==2 | occup1==5, "Agriculture",
+                             ifelse(occup1==3 | occup1==4, "Housework",
+                                    ifelse(occup1==7, "Fishing",
+                                           ifelse(occup1==10 | occup1==11 | occup1==19, "Trading/Shopkeeper",
+                                                  ifelse(occup1==12 | occup1==18, "Barworker/Waitress",
+                                                         ifelse(occup1==13 | occup1==22, "Transport",
+                                                                ifelse(occup1==23, "Sex worker",
+                                                                "Other")))))))
+  )
+```
+
+## C. Partner summaries
+
+Here, summarizing the number of individually-enrolled partners per index, and their characteristics in the variables: 
+-   `num_partners_poss`: number of partners possible, total and enrolled
+-   `num_partners_reported`: number of partners individually reported by the index, total and enrolled
+-   `num_partners_venue`: 
+-   `num_fsw` 
+-   `num_hivpos` 
+-   `num_viremic`
+
+If the suffix is "reported" then it is the specific count among those partners who were reported by the index. If the suffix is "poss" then it includes _all possible_ partners: those reported by the index _and_ those enrolled from the reported venue who were there at the time of the index. Variables with the suffix "venue" refers to only those partners enrolled from venues.
+
+First, summarize partner characteristics by index.
+
+```{r}
+num_partners <- aim2 %>% 
+  filter(category=="Partner") %>% 
+  group_by(study_id_ind) %>%
+  summarise(num_partners_poss = n(),
+            num_partners_reported = sum(partnergiven==1, na.rm=TRUE),
+              num_partners_venue = sum(partnergiven==2, na.rm=TRUE),
+            num_name_reported = sum(partnergiven==1 & namegiven ==1),
+            num_location_reported = sum(partnergiven==1 & locationgiven==1),
+            num_contact_reported = sum(partnergiven==1 & contactgiven==1),
+            num_partners_enrolled_reported = sum(partnergiven==1 & enrolled==1),
+              num_partners_enrolled_poss = sum(enrolled==1),
+              num_partners_enrolled_venue = sum(venue==1 & enrolled==1),
+            num_fsw_reported = sum(partnergiven==1 & sexworker==1),
+              num_fsw_poss = sum(sexworker==1, na.rm=TRUE),
+              num_fsw_venue = sum(venue==1 & sexworker==1),
+            num_hivpos_reported= sum(partnergiven==1 & serostatus==1, na.rm=TRUE), 
+              num_hivpos_poss = sum(serostatus==1, na.rm=TRUE), 
+              num_hivpos_venue = sum(venue==1 & serostatus==1, na.rm=TRUE), 
+            num_viremic_reported = sum(partnergiven==1 & suppressed==0, na.rm=TRUE),
+              num_viremic_poss = sum(suppressed==0, na.rm=TRUE),
+              num_viremic_venue = sum(venue==1 & suppressed==0, na.rm=TRUE),
+           num_onprep_reported = sum(partnergiven==1 & serostatus==0 & prepuse==1, na.rm=TRUE),
+            num_onprep_poss= sum(serostatus==0 & prepuse==1, na.rm=TRUE),
+             num_onprep_venue = sum(venue==1 & serostatus==0 & prepuse==1, na.rm=TRUE)
+            )
+```
+
+Append indexes with NO partners, forcing all their partner summaries to zero
+
+```{r}
+na_partners <- aim2 %>% 
+  group_by(study_id_ind) %>% 
+  summarise(n = n()) %>% 
+  filter(n==1)
+
+num_partners <- num_partners %>% 
+  bind_rows(na_partners) %>%
+  filter(duplicated(study_id_ind) != TRUE) %>%
+  select(-n) %>%
+  mutate_if(is.numeric , replace_na, replace = 0)
+```
+
+Then, merge back into the aim2 dataset so partner summaries are accessible by index study id.
+
+```{r}
+aim2 <- aim2 %>% 
+  left_join(num_partners, by = "study_id_ind") %>%
+  relocate(study_id_ind, curr_id_ind, study_id, curr_id, htrmemid, arm, category,
+           partnergiven, rltnhead, sexworker, enrolled, ledtovenue, venue_id, venue, 
+           sex, ageyrs, comm_num, married, polygamous, 
+           num_partners_reported, num_partners_venue, num_partners_poss, 
+           num_partners_enrolled_reported, num_partners_enrolled_venue, num_partners_enrolled_poss,
+           num_fsw_reported, num_fsw_venue, num_fsw_poss, 
+           num_hivpos_reported, num_hivpos_venue, num_hivpos_poss,
+           num_viremic_reported, num_viremic_venue, num_viremic_poss,
+           num_name_reported, num_location_reported, num_contact_reported
+           #, religion 
+  )
+```
+
+## D. Venue summaries
+
+Create a variable that gives the number of unique venues reported by each index.
+
+```{r}
+num_venues <- aim2 %>%
+  group_by(study_id_ind) %>%
+  summarise(num_venues = n_distinct(venue_id) - 1)
+```
+
+Then, merge back into the aim2 dataset so venue summary is accessible by index study id.
+
+```{r}
+aim2 <- aim2 %>% 
+  left_join(num_venues, by = "study_id_ind", ) 
+```
+
+
+# III. Indexes
+
+Here, we clean up the case-control pairs. We create a `pair_id` to link cases and controls, and we use data form the `tracking` dataset to identify pairs that have a case or control who has refused to participate or is untraceable. This way, we identify the final list of complete case-control pairs. Below is a study flow diagram describing this process.
+
+## Check for duplicate indexes
+
+```{r}
+aim2 %>% filter(category == "Index") %>% 
+  mutate(dup_index = duplicated(study_id_ind)) %>%
+  filter(dup_index == TRUE) %>%
+  select(study_id_ind, dup_index)
+```
+
+## A. Identify matched case-control pairs
+
+#### Create an ID variable for matched case-control pairs, `pair_id`
+
+```{r}
+pairs <- caselog %>% 
+  select(study_id, curr_id1, control_id, curr_id_ctrl) %>%
+  rename(study_id_ind = study_id,
+         curr_id_ind = curr_id1,
+         study_id_match = control_id,
+         curr_id_match = curr_id_ctrl) %>%
+  mutate(pair_id = paste(study_id_ind, "_", study_id_match)) %>%
+  filter(!is.na(pair_id))
+
+controls <- pairs %>% 
+  select(study_id_match, pair_id) %>%
+  rename(study_id_ind = study_id_match) %>%
+  mutate(arm = "control")
+
+cases <- pairs %>%
+  select(study_id_ind, pair_id) %>%
+  mutate(arm = "case")
+
+pairs <- rbind(controls, cases) %>%
+  filter(!is.na(study_id_ind))  %>%
+  filter(!is.na(pair_id))
+```
+
+#### Merge pair_id into tracking details
+
+```{r}
+tracking <- tracking %>%
+  left_join(pairs, by = "study_id_ind") %>%
+  select(-arm, - study_id_ind)
+```
+
+
+##### GRIFF ADD - CHECK FOR UNENROLLED CASES ######
+```{r}
+
+#what's up with D104348R21? No tracking data
+left_join(caselog%>% dplyr::select(study_id,sex1),tracking) %>% group_by(sex1,case_refused,case_untraceable) %>% dplyr::summarise(n=n())
+```
+
+
+
+
+#### Now merge tracking details back into pairs
+
+```{r}
+pairs <- pairs %>%
+  full_join(tracking, by = "pair_id") %>%
+  select(-rccs_studyid, -study_id) %>% 
+  mutate(case_complete = ifelse(is.na(case_complete), 1, case_complete)) #for the cases not in the tracking dataset but in the caselog
+```
+
+Merge pairs into the H2R dataset to exclude the case-control pairs and their partners who had a case who was untraceable or refused to participate.
+
+```{r}
+aim2_complete <- aim2 %>%
+  select(-arm) %>%
+  full_join(pairs, by = "study_id_ind") %>%
+  filter(case_complete == 1) %>% 
+  relocate(study_id_ind, curr_id_ind, study_id, curr_id, category, 
+         pair_id, arm, case_complete, case_refused, case_untraceable, enrolled)
+```
+
+#### **Check that cases & controls from tracking and caselog have data**
+
+```{r}
+aim2_complete %>% filter(is.na(category)) %>%
+  select(study_id_ind, pair_id, arm, case_complete, case_refused, case_untraceable) %>%
+  arrange(pair_id)
+```
+
+Remove pairs & partners who don't have data.
+
+```{r}
+remove_pair <- aim2_complete %>% filter(is.na(category)) %>% select(pair_id) %>% as.character()
+
+aim2_complete <- aim2_complete %>%
+  filter(pair_id != remove_pair)
+```
+
+
+## B. Index-only H2R dataset
+
+```{r}
+indexes <- aim2_complete %>% 
+  filter(category=="Index")
+```
+
+
+# IV. Sexual partners
+
+Aside from the index-level dataset analyzed above, we must also examine the sexual partners of indexes. We separate these into individual and venue-based enrollments. Venue-based enrollments are *probable* partners, who were present at the venue at the time the index reported having sex with a sex worker at the venue. Each dataset can be examined for its own study flow (from recruited to reached to surveyed).
+
+## Checks
+
+### Check 1. Check for duplicate partners
+
+**NOTE: If they have a study id, confirm that these partners were reported by two indexes. If they do not have a study id, then assign them one since enrolled == .**
+
+```{r}
+aim2_complete %>% 
+  filter(category == "Partner" & enrolled==1 & !is.na(study_id)) %>% 
+  mutate(dup_partner = duplicated(study_id)) %>%
+  filter(dup_partner == TRUE) %>%
+  select(study_id, study_id_ind, dup_partner)
+```
+
+### Check 2. That all enrolled partners have a study_id
+
+```{r}
+aim2_complete %>% 
+  filter(category == "Partner" & enrolled==1 & is.na(study_id)) %>% 
+  select(study_id, study_id_ind, htrmemid)
+```
+
+
+## A. Partners-only dataset
+
+Filter `aim2_complete` to individually-reported partners only.
+
+```{r}
+partners <- aim2_complete %>% 
+  filter(category == "Partner" & venue == 0)
+```
+
+## B. Venue-enrolled potential partners dataset
+
+Filter `aim2_complete` to venue-based possible partners only.
+
+```{r}
+venues <- aim2_complete %>% 
+  filter(category=="Partner" & venue==1)
+```
+
+# V. Save files
+
+```{r}
+saveRDS(aim2_complete, file = "aim_2/aim2_complete.RDS")
+saveRDS(indexes, file = "aim_2/indexes.RDS")
+saveRDS(partners, file = "aim_2/partners.RDS")
+saveRDS(venues, file = "aim_2/venues.RDS")
+```
